@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Integration tests for VoyageAI embedder with real API.
+ * Integration tests for Voyage AI by MongoDB embedder with real API.
  *
  * @author bjorncs
  */
@@ -170,6 +170,62 @@ public class VoyageAIEmbedderIntegrationTest {
         assertNonZeroTensor(result);
 
         embedder.deconstruct();
+    }
+
+    @Test
+    public void testRealAPIWithVoyage4ModelsNativeAndMatryoshkaDimensions() {
+        for (var model : List.of("voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-code-4")) {
+            for (int dim : new int[] {1024, 256}) {
+                var embedder = createEmbedder(model, dim);
+                var targetType = TensorType.fromSpec("tensor<float>(d0[%d])".formatted(dim));
+
+                Tensor result = embedder.embed("Testing " + model, new Embedder.Context("integration-test"), targetType);
+
+                assertEquals(dim, result.size(), model + " with dimension " + dim);
+                assertNonZeroTensor(result);
+                embedder.deconstruct();
+            }
+        }
+    }
+
+    @Test
+    public void testRealAPIWithContextual4DocumentAndQuery() {
+        var embedder = createEmbedder("voyage-context-4", 1024);
+        var targetType = TensorType.fromSpec("tensor<float>(d0[1024])");
+
+        // The destination decides the input type, which the contextualized API accepts as both document and query
+        var document = embedder.embed("Contextual embeddings for document retrieval", new Embedder.Context("integration-test"), targetType);
+        var query = embedder.embed("document retrieval", new Embedder.Context("query(q)"), targetType);
+
+        assertEquals(1024, document.size());
+        assertEquals(1024, query.size());
+        assertNonZeroTensor(document);
+        assertNonZeroTensor(query);
+        embedder.deconstruct();
+    }
+
+    @Test
+    public void testRealAPIWithMultimodal3NativeDimension() {
+        var embedder = createEmbedder("voyage-multimodal-3", 1024);
+
+        Tensor result = embedder.embed("Testing voyage-multimodal-3", new Embedder.Context("integration-test"),
+                                       TensorType.fromSpec("tensor<float>(d0[1024])"));
+
+        assertEquals(1024, result.size());
+        embedder.deconstruct();
+    }
+
+    @Test
+    public void testRealAPIWithUnknownModelThrowsInvalidInput() {
+        var embedder = createEmbedder("voyage-does-not-exist", 1024);
+        try {
+            var exception = assertThrows(InvalidInputException.class, () ->
+                    embedder.embed("test", new Embedder.Context("integration-test"),
+                                   TensorType.fromSpec("tensor<float>(d0[1024])")));
+            assertTrue(exception.getMessage().contains("voyage-does-not-exist"), exception.getMessage());
+        } finally {
+            embedder.deconstruct();
+        }
     }
 
     @Test

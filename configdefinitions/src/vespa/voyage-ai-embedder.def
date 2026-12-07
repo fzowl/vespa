@@ -2,13 +2,17 @@
 
 package=ai.vespa.embedding.config
 
-# Reference to the secret in Vespa's secret store containing the VoyageAI API key
+# Reference to the secret in Vespa's secret store containing the Voyage AI by MongoDB API key
 apiKeySecretRef          string
 
-# VoyageAI API endpoint URL (auto-selected between text, multimodal, and contextualized endpoints based on model)
+# Voyage AI by MongoDB API endpoint URL. If left at the default, the endpoint is auto-selected between the text,
+# multimodal, and contextualized endpoints based on model, and the host is chosen by the API key:
+# keys starting with 'al-' use https://ai.mongodb.com/v1, all other keys https://api.voyageai.com/v1.
+# Any other value is used as is.
 endpoint                 string default="https://api.voyageai.com/v1/embeddings"
 
-# VoyageAI model name (e.g., voyage-3.5, voyage-3.5-lite, voyage-code-3, voyage-finance-2)
+# Voyage AI by MongoDB model name (e.g., voyage-4-large, voyage-4, voyage-4-lite, voyage-code-4, voyage-3.5, voyage-finance-2,
+# voyage-multimodal-3.5, voyage-context-4)
 model                    string
 
 # Output dimension

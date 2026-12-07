@@ -442,6 +442,54 @@ public class VoyageAIEmbedderTest {
         assertEquals(0, mockServer.getRequestCount());
     }
 
+    @Test
+    public void testRequestHeadersCarryBodyModelForEveryEndpoint() throws Exception {
+        var contextualResponse = "{\"data\":[{\"data\":[{\"embedding\":\"%s\",\"index\":0}]}],\"usage\":{\"total_tokens\":1}}"
+                .formatted(encodeFloatsToBase64(1024, 0));
+        var models = List.of("voyage-4-large", "voyage-multimodal-3.5", "voyage-context-4");
+        for (var model : models) {
+            mockServer.enqueue(new MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
+                                                 .setBody(model.startsWith("voyage-context-") ? contextualResponse
+                                                                                               : createSuccessResponse(1024)));
+            embedder = new VoyageAIEmbedder(voyageConfigBuilder(1024).model(model).build(), runtime, createMockSecrets());
+            embedder.embed("hello", new Embedder.Context("test-embedder"), FLOAT_TYPE);
+            embedder.deconstruct();
+
+            var request = mockServer.takeRequest();
+            var bodyModel = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(request.getBody().readUtf8()).get("model").asText();
+            assertEquals(model, bodyModel);
+            assertEquals(bodyModel, request.getHeader("X-Voyage-Model"));
+            assertTrue(request.getHeader("X-Voyage-Wrapper").startsWith("vespa/"), request.getHeader("X-Voyage-Wrapper"));
+            assertEquals("Bearer test-api-key-12345", request.getHeader("Authorization"));
+            assertTrue(request.getHeader("User-Agent") == null
+                       || !request.getHeader("User-Agent").toLowerCase().contains("voyageai"),
+                       request.getHeader("User-Agent"));
+        }
+        embedder = null;
+    }
+
+    @Test
+    public void testDefaultHostFollowsApiKeyPrefix() {
+        var configured = "https://api.voyageai.com/v1/embeddings";
+        assertEquals("https://api.voyageai.com/v1/embeddings",
+                     VoyageAIEmbedder.resolveEndpoint(configured, "pa-key", false, false));
+        assertEquals("https://ai.mongodb.com/v1/embeddings",
+                     VoyageAIEmbedder.resolveEndpoint(configured, "al-key", false, false));
+        assertEquals("https://ai.mongodb.com/v1/multimodalembeddings",
+                     VoyageAIEmbedder.resolveEndpoint(configured, "al-key", true, false));
+        assertEquals("https://ai.mongodb.com/v1/contextualizedembeddings",
+                     VoyageAIEmbedder.resolveEndpoint(configured, "al-key", false, true));
+        assertEquals("https://api.voyageai.com/v1/contextualizedembeddings",
+                     VoyageAIEmbedder.resolveEndpoint(configured, "pa-key", false, true));
+    }
+
+    @Test
+    public void testExplicitEndpointWinsOverApiKeyPrefix() {
+        assertEquals("https://proxy.example.com/v1/embeddings",
+                     VoyageAIEmbedder.resolveEndpoint("https://proxy.example.com/v1/embeddings", "al-key", false, false));
+    }
+
     // ===== Helper Methods =====
 
     private static final TensorType FLOAT_TYPE = TensorType.fromSpec("tensor<float>(d0[1024])");
