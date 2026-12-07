@@ -9,6 +9,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.yahoo.api.annotations.Beta;
+import com.yahoo.component.Vtag;
 import com.yahoo.component.annotation.Inject;
 import com.yahoo.language.process.Embedder;
 import com.yahoo.tensor.Tensor;
@@ -23,26 +24,28 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Embedder using the VoyageAI embeddings API. Auto-selects between the text, multimodal,
+ * Embedder using the Voyage AI by MongoDB embeddings API. Auto-selects between the text, multimodal,
  * and contextualized endpoints based on the configured model name.
  *
- * @see <a href="https://docs.voyageai.com/">VoyageAI Documentation</a>
+ * @see <a href="https://docs.voyageai.com/">Voyage AI by MongoDB Documentation</a>
  * @author bjorncs
  * @author glebashnik
  */
 @Beta
 public class VoyageAIEmbedder extends AbstractHttpEmbedder implements Embedder {
 
-    private static final String EMBEDDINGS_ENDPOINT = "https://api.voyageai.com/v1/embeddings";
-    private static final String MULTIMODAL_EMBEDDINGS_ENDPOINT = "https://api.voyageai.com/v1/multimodalembeddings";
-    private static final String CONTEXTUALIZED_EMBEDDINGS_ENDPOINT = "https://api.voyageai.com/v1/contextualizedembeddings";
+    private static final String VOYAGE_BASE_URL = "https://api.voyageai.com/v1";
+    private static final String MONGODB_BASE_URL = "https://ai.mongodb.com/v1";
+    private static final String MONGODB_API_KEY_PREFIX = "al-";
+    private static final String EMBEDDINGS_ENDPOINT = VOYAGE_BASE_URL + "/embeddings";
+
+    private static final String WRAPPER_HEADER_VALUE = "vespa/" + Vtag.currentVersion.toFullString();
 
     private final VoyageAiEmbedderConfig config;
     private final Embedder.Runtime runtime;
     private final Secret apiKey;
     private final Embedder.Batching batching;
     private final EmbeddingQuantization.Quantization quantization;
-    private final String resolvedEndpoint;
     private final boolean isMultimodal;
     private final boolean isContextual;
 
@@ -57,14 +60,13 @@ public class VoyageAIEmbedder extends AbstractHttpEmbedder implements Embedder {
         this.config = config;
         this.runtime = runtime;
         if (config.apiKeySecretRef().isBlank())
-            throw new IllegalArgumentException("'api-key-secret-ref' must be configured for VoyageAI embedder");
+            throw new IllegalArgumentException("'api-key-secret-ref' must be configured for Voyage AI by MongoDB embedder");
         this.apiKey = secrets.get(config.apiKeySecretRef());
         this.batching = Embedder.Batching.of(
                 config.batching().maxSize(), Duration.ofMillis(config.batching().maxDelayMillis()));
         this.quantization = EmbeddingQuantization.Quantization.valueOf(config.quantization().name());
         this.isMultimodal = config.model().startsWith("voyage-multimodal-");
         this.isContextual = config.model().startsWith("voyage-context-");
-        this.resolvedEndpoint = resolveEndpoint(config.endpoint(), isMultimodal, isContextual);
     }
 
     @Override
@@ -78,7 +80,7 @@ public class VoyageAIEmbedder extends AbstractHttpEmbedder implements Embedder {
     @Override
     public List<Integer> embed(String text, Context context) {
         throw new UnsupportedOperationException(
-                "VoyageAI embedder only supports embed() with TensorType. Use embed(String, Context, TensorType) instead.");
+                "Voyage AI by MongoDB embedder only supports embed() with TensorType. Use embed(String, Context, TensorType) instead.");
     }
 
     @Override
@@ -150,7 +152,10 @@ public class VoyageAIEmbedder extends AbstractHttpEmbedder implements Embedder {
 
     private VoyageResponse sendJson(String json, Context context) {
         runtime.sampleRequestCount(context);
-        var body = doHttpRequest(resolvedEndpoint, json, authHeaders(), context, runtime);
+        // The key is read per request: secrets can be rotated, and the default host depends on the key
+        var key = apiKey.current();
+        var endpoint = resolveEndpoint(config.endpoint(), key, isMultimodal, isContextual);
+        var body = doHttpRequest(endpoint, json, requestHeaders(key, config.model()), context, runtime);
         return parseSuccess(body);
     }
 
@@ -197,15 +202,24 @@ public class VoyageAIEmbedder extends AbstractHttpEmbedder implements Embedder {
         return new VoyageResponse(encoded, totalTokens);
     }
 
-    private static String resolveEndpoint(String configured, boolean isMultimodal, boolean isContextual) {
+    /**
+     * Returns the endpoint to call. An endpoint configured to anything but the default is used as is;
+     * otherwise the host follows the API key: keys with the prefix {@code al-} use the MongoDB host,
+     * all other keys the Voyage host.
+     */
+    static String resolveEndpoint(String configured, String apiKey, boolean isMultimodal, boolean isContextual) {
         if (!configured.equals(EMBEDDINGS_ENDPOINT)) return configured;
-        if (isMultimodal) return MULTIMODAL_EMBEDDINGS_ENDPOINT;
-        if (isContextual) return CONTEXTUALIZED_EMBEDDINGS_ENDPOINT;
-        return EMBEDDINGS_ENDPOINT;
+        var baseUrl = apiKey.startsWith(MONGODB_API_KEY_PREFIX) ? MONGODB_BASE_URL : VOYAGE_BASE_URL;
+        if (isMultimodal) return baseUrl + "/multimodalembeddings";
+        if (isContextual) return baseUrl + "/contextualizedembeddings";
+        return baseUrl + "/embeddings";
     }
 
-    private Map<String, String> authHeaders() {
-        return Map.of("Authorization", "Bearer " + apiKey.current());
+    /** Headers for every request: X-Voyage-Model is always the model sent in the request body. */
+    static Map<String, String> requestHeaders(String apiKey, String model) {
+        return Map.of("Authorization", "Bearer " + apiKey,
+                      "X-Voyage-Model", model,
+                      "X-Voyage-Wrapper", WRAPPER_HEADER_VALUE);
     }
 
     private static List<Tensor> toTensors(VoyageResponse response, TensorType targetType, String outputDataType) {
